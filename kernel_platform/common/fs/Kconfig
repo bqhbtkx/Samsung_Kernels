@@ -400,4 +400,5 @@ config FREEZABLE_IN_LOOKUP
 	  To prevent these situations, modify VFS to check if the underlying
 	  filesystem requires a freezable wait.
 
+source "fs/hybridmount/Kconfig"
 endmenu

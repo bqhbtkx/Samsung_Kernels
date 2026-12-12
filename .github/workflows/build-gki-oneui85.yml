@@ -1,0 +1,146 @@
+name: Build Kernel SM8650 OneUI 8.5 (Huy Biet Tuot)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ SM-S928B-Oneui8.5 ]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build Kernel & Odin Package
+    runs-on: ubuntu-latest
+    steps:
+      - name: Free Disk Space on Runner
+        uses: endersonmenezes/free-disk-space@v3
+        with:
+          remove_android: true
+          remove_dotnet: true
+          remove_haskell: true
+          remove_tool_cache: true
+          remove_swap: true
+          remove_packages: "azure-cli google-cloud-cli microsoft-edge-stable google-chrome-stable firefox postgresql* temurin-* *llvm* mysql* dotnet-sdk-*"
+          remove_packages_one_command: true
+          remove_folders: "/usr/share/swift /usr/share/miniconda /usr/share/az* /usr/local/lib/node_modules /usr/local/share/chromium /usr/local/share/powershell /usr/local/julia /usr/local/aws-cli /usr/local/aws-sam-cli /usr/share/gradle"
+
+      - name: Checkout Kernel Source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Setup Build Environment
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison build-essential curl flex git gnupg libelf-dev libssl-dev lz4 make python3 tar unzip zip dwarves
+
+      - name: Download Clang 17 (Android NDK / GKI Toolchain)
+        run: |
+          mkdir -p clang
+          curl -Lo clang-r487747c.tar.gz "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/android14-release/clang-r487747c.tar.gz"
+          tar -C clang -xzf clang-r487747c.tar.gz
+          rm -f clang-r487747c.tar.gz
+
+      - name: Setup BakaSU & Hybrid Mount
+        run: |
+          cd kernel_platform/common
+          # Setup BakaSU
+          curl -LSs "https://raw.githubusercontent.com/Baka-SU/BakaSU/main/kernel/setup.sh" | bash -s main
+
+          # Setup Hybrid Mount (if not already present)
+          if [ ! -d "fs/hybridmount" ]; then
+            curl -LSs "https://raw.githubusercontent.com/Hybrid-Mount/meta-hybrid_mount/dev/module/vfs/setup.sh" | bash
+          fi
+
+      - name: Build Kernel Image
+        run: |
+          CLANG_DIR="$(pwd)/clang"
+          cd kernel_platform/common
+          export PATH="$CLANG_DIR/bin:$PATH"
+          export ARCH=arm64
+          export SUBARCH=arm64
+          export CC=clang
+          export LD=ld.lld
+          export LLVM=1
+          export LLVM_IAS=1
+
+          make -j$(nproc) gki_defconfig
+
+          # Configure Features: Kernel Localversion + HDMI DDC brightness + BakaSU + SuSFS + HybridMount + BTF/LTO + Disable Samsung Knox/Defex
+          ./scripts/config --file .config --set-str CONFIG_LOCALVERSION "-Huy-Biet-Tuot"
+          ./scripts/config --file .config -e CONFIG_I2C_CHARDEV
+          ./scripts/config --file .config -e CONFIG_MODULE_ALLOW_BTF_MISMATCH
+          ./scripts/config --file .config -e CONFIG_LTO_NONE
+          ./scripts/config --file .config -d CONFIG_LTO_CLANG_FULL
+          ./scripts/config --file .config -d CONFIG_LTO_CLANG_THIN
+          ./scripts/config --file .config -e CONFIG_KSU
+          ./scripts/config --file .config -e CONFIG_KSU_SUSFS
+          ./scripts/config --file .config -e CONFIG_KSU_SUSFS_SUS_PATH
+          ./scripts/config --file .config -e CONFIG_KSU_SUSFS_SUS_MOUNT
+          ./scripts/config --file .config -e CONFIG_KSU_SUSFS_SUS_KSTAT
+          ./scripts/config --file .config -e CONFIG_KSU_SUSFS_SPOOF_UNAME
+          ./scripts/config --file .config -e CONFIG_KSU_SUSFS_ENABLE_LOG
+          ./scripts/config --file .config -e CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS
+          ./scripts/config --file .config -e CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG
+          ./scripts/config --file .config -e CONFIG_KSU_SUSFS_OPEN_REDIRECT
+          ./scripts/config --file .config -e CONFIG_KSU_SUSFS_SUS_MAP
+          ./scripts/config --file .config -e CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER
+          ./scripts/config --file .config -d CONFIG_KSU_MANUAL_HOOK
+          ./scripts/config --file .config -d CONFIG_KSU_TRACEPOINT_HOOK
+          ./scripts/config --file .config -e CONFIG_HYBRIDMOUNT
+          ./scripts/config --file .config -d CONFIG_SECURITY_DEFEX
+          ./scripts/config --file .config -d CONFIG_SECURITY_DEFEX_USER
+          ./scripts/config --file .config -d CONFIG_SECURITY_DEFEX_IMR_V2
+          ./scripts/config --file .config -d CONFIG_FIVE
+          ./scripts/config --file .config -d CONFIG_FIVE_GKI_10
+          ./scripts/config --file .config -d CONFIG_UH
+          ./scripts/config --file .config -d CONFIG_RKP
+          ./scripts/config --file .config -d CONFIG_KDP
+
+          make -j$(nproc) olddefconfig
+          make -j$(nproc) Image
+
+      - name: Package with AnyKernel3 (Flash via Recovery / KernelSU)
+        run: |
+          git clone https://github.com/osm0sis/AnyKernel3 --depth=1 anykernel
+          cd anykernel
+          sed -i 's/do.devicecheck=1/do.devicecheck=0/g' anykernel.sh
+          sed -i 's/kernel.string=.*/kernel.string=Kernel SM8650 OneUI8.5 - Huy Biet Tuot/g' anykernel.sh
+          cp ../kernel_platform/common/arch/arm64/boot/Image .
+          zip -r9 ../Kernel-SM8650-OneUI85-Huy-Biet-Tuot-BakaSU-SuSFS-DDC.zip * -x .git README.md
+          cd ..
+
+      - name: Upload AnyKernel3 Zip Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Kernel-SM8650-OneUI85-Huy-Biet-Tuot-BakaSU-SuSFS-DDC-Zip
+          path: Kernel-SM8650-OneUI85-Huy-Biet-Tuot-BakaSU-SuSFS-DDC.zip
+
+      - name: Package boot.tar.md5 (Flash via Samsung Odin)
+        run: |
+          git clone https://android.googlesource.com/platform/system/tools/mkbootimg --depth=1 mkbootimg_tools
+          python3 mkbootimg_tools/mkbootimg.py --header_version 4 --kernel kernel_platform/common/arch/arm64/boot/Image --pagesize 4096 --output boot.img
+          tar -H ustar -cf boot.tar boot.img
+          md5sum -t boot.tar >> boot.tar
+          mv boot.tar boot.tar.md5
+
+      - name: Upload Odin boot.tar.md5 Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Kernel-SM8650-OneUI85-Huy-Biet-Tuot-BakaSU-SuSFS-DDC-Odin-Tar
+          path: boot.tar.md5
+
+      - name: Create GitHub Release
+        if: github.event_name == 'workflow_dispatch'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            Kernel-SM8650-OneUI85-Huy-Biet-Tuot-BakaSU-SuSFS-DDC.zip
+            boot.tar.md5
+          tag_name: release-oneui85-${{ github.run_id }}
+          name: SM8650 OneUI 8.5 Kernel Huy Biet Tuot - BakaSU + SuSFS + HDMI DDC (Run ${{ github.run_id }})
+          draft: false
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
