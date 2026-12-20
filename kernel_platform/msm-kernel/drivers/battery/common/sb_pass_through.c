@@ -41,6 +41,9 @@ struct sb_pt {
 
 	/* state flags */
 	int user_mode;
+	bool onigiri;
+	bool onigiri_src;
+	bool onigiri_9v;
 	int chg_src;
 	int step;
 	int ref_cap;
@@ -119,6 +122,56 @@ static int set_dc_ta_volt(struct sb_pt *pt, int value)
 		POWER_SUPPLY_EXT_PROP_PASS_THROUGH_MODE_TA_VOL, val);
 }
 
+/*
+ * Onigiri: writing PT_USER_ONIGIRI to pass_through asks for Onigiri's bypass charging. Unlike
+ * Game Booster's "Pause USB Power Delivery" (any other non-zero value), which keeps Samsung's
+ * behaviour, it also runs on AFC/QC chargers and on fixed-PDO PD sources of 15W or more. Those
+ * include DeX hubs, Android Auto and a computer's USB-C port, which keep a USB data link, so
+ * the battery driver reports them as usb rather than ac; the cable type stays PDIC.
+ */
+#define PT_USER_ONIGIRI		3
+#define PT_ONIGIRI_MIN_UW	15000000 /* sec_pd powers are mV * mA */
+
+/*
+ * Cached on each cable change: the sec_pd lookups log a line each, so they must not run from
+ * the 10s monitor. A source that offers 9V gets it on the switching path; one that only offers
+ * 5V stays at 5V, since sec_bat_change_iv() cannot select a PDO the source lacks.
+ */
+static void update_onigiri_src(struct sb_pt *pt)
+{
+	unsigned int volt;
+	int pwr_5v, pwr_9v;
+
+	pt->onigiri_src = false;
+	pt->onigiri_9v = false;
+
+	if (is_hv_wire_type(pt->cable_type)) {
+		pt->onigiri_src = true;
+		pt->onigiri_9v = true;
+		return;
+	}
+
+	if (!is_pd_wire_type(pt->cable_type))
+		return;
+
+	volt = SEC_INPUT_VOLTAGE_5V;
+	pwr_5v = sec_pd_get_pdo_power(NULL, NULL, &volt, NULL);
+	volt = SEC_INPUT_VOLTAGE_9V;
+	pwr_9v = sec_pd_get_pdo_power(NULL, NULL, &volt, NULL);
+
+	pt->onigiri_9v = (pwr_9v > 0);
+	pt->onigiri_src = (max(pwr_5v, pwr_9v) >= PT_ONIGIRI_MIN_UW);
+	pt_log("onigiri source: cable %d, 5V %d, 9V %d\n", pt->cable_type, pwr_5v, pwr_9v);
+}
+
+static bool check_cable(struct sb_pt *pt)
+{
+	if (pt->onigiri)
+		return pt->onigiri_src;
+
+	return is_pd_apdo_wire_type(pt->cable_type);
+}
+
 /* don't call the mutex lock in static functions */
 static bool check_state(struct sb_pt *pt)
 {
@@ -131,7 +184,7 @@ static bool check_state(struct sb_pt *pt)
 	if (pt->user_mode == PTM_NONE)
 		return false;
 
-	if (!is_pd_apdo_wire_type(pt->cable_type))
+	if (!check_cable(pt))
 		return false;
 
 	if (pt->batt_status != POWER_SUPPLY_STATUS_CHARGING)
@@ -415,6 +468,7 @@ static ssize_t store_attrs(struct device *dev,
 	case PASS_THROUGH:
 	{
 		int x = 0;
+		bool onigiri;
 
 		if (sscanf(buf, "%10d\n", &x) == 1) {
 			mutex_lock(&pt->mlock);
@@ -422,9 +476,11 @@ static ssize_t store_attrs(struct device *dev,
 			pt_log("user_mode = %d <-> %d, %s\n",
 				x, pt->user_mode, ((x != PTM_NONE) ? "enabled" : "disabled"));
 
+			onigiri = (x == PT_USER_ONIGIRI);
 			x = (x) ? PTM_2TO1 : PTM_NONE;
-			if (pt->user_mode != x) {
+			if ((pt->user_mode != x) || (pt->onigiri != onigiri)) {
 				pt->user_mode = x;
+				pt->onigiri = onigiri;
 
 				if (pt->step != PT_STEP_NONE)
 					clear_state(pt, PT_STEP_NONE);
@@ -561,7 +617,8 @@ int sb_pt_psy_set_property(struct sb_pt *pt, enum power_supply_property psp, con
 		pt->cable_type = value->intval;
 
 		mutex_lock(&pt->mlock);
-		if (!is_pd_apdo_wire_type(pt->cable_type) &&
+		update_onigiri_src(pt);
+		if (!check_cable(pt) &&
 			(pt->step != PT_STEP_NONE))
 			clear_state(pt, PT_STEP_NONE);
 		mutex_unlock(&pt->mlock);
@@ -687,7 +744,12 @@ int sb_pt_monitor(struct sb_pt *pt, int chg_src)
 		pt->step = PT_STEP_ADJUST;
 
 		if (chg_src == SEC_CHARGING_SOURCE_SWITCHING) {
-			iv = SEC_INPUT_VOLTAGE_5V;
+			/*
+			 * Onigiri: at 9V the same input current limit carries almost twice the
+			 * power, so less of a load falls back on the battery.
+			 */
+			iv = (pt->onigiri && pt->onigiri_9v) ?
+				SEC_INPUT_VOLTAGE_9V : SEC_INPUT_VOLTAGE_5V;
 			icl = fcc = pt->max_icl;
 		} else {
 			iv = SEC_INPUT_VOLTAGE_APDO;
