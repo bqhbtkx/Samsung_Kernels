@@ -99,7 +99,40 @@ jobs:
           ./scripts/config --file .config -d CONFIG_KDP
 
           make -j$(nproc) olddefconfig
-          make -j$(nproc) Image
+          make -j$(nproc) Image modules_prepare
+
+      - name: Build sec-direct-charger.ko (msm-kernel)
+        run: |
+          ROOT_DIR="$(pwd)"
+          CLANG_DIR="$ROOT_DIR/clang"
+          MSM_DIR="$ROOT_DIR/kernel_platform/msm-kernel"
+          cd kernel_platform/common
+          export PATH="$CLANG_DIR/bin:$PATH"
+          export ARCH=arm64
+          export SUBARCH=arm64
+          export CC=clang
+          export LD=ld.lld
+          export LLVM=1
+          export LLVM_IAS=1
+
+          make -j$(nproc) \
+            M="$MSM_DIR/drivers/battery/common" \
+            CONFIG_DIRECT_CHARGING=m \
+            CONFIG_BATTERY_SAMSUNG=m \
+            CONFIG_SEC_PD=m \
+            KBUILD_MODPOST_WARN=1 \
+            EXTRA_CFLAGS="-I$MSM_DIR/include -I$MSM_DIR/drivers/battery/common" \
+            sec-direct-charger.ko
+
+          test -f "$MSM_DIR/drivers/battery/common/sec-direct-charger.ko"
+          cp "$MSM_DIR/drivers/battery/common/sec-direct-charger.ko" "$ROOT_DIR/sec-direct-charger.ko"
+          ls -lh "$ROOT_DIR/sec-direct-charger.ko"
+
+      - name: Upload sec-direct-charger.ko Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sec-direct-charger-ko-SM8650-OneUI85
+          path: sec-direct-charger.ko
 
       - name: Package with AnyKernel3 (Flash via Recovery / KernelSU)
         run: |
@@ -138,6 +171,7 @@ jobs:
           files: |
             Kernel-SM8650-OneUI85-Huy-Biet-Tuot-BakaSU-SuSFS-DDC.zip
             boot.tar.md5
+            sec-direct-charger.ko
           tag_name: release-oneui85-${{ github.run_id }}
           name: SM8650 OneUI 8.5 Kernel Huy Biet Tuot - BakaSU + SuSFS + HDMI DDC (Run ${{ github.run_id }})
           draft: false
