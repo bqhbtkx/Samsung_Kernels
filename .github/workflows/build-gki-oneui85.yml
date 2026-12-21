@@ -121,7 +121,7 @@ jobs:
             CONFIG_BATTERY_SAMSUNG=m \
             CONFIG_SEC_PD=m \
             KBUILD_MODPOST_WARN=1 \
-            EXTRA_CFLAGS="-I$MSM_DIR/include -I$MSM_DIR/drivers/battery/common" \
+            EXTRA_CFLAGS="-I$MSM_DIR/include -I$MSM_DIR/drivers/battery/common -DCONFIG_DIRECT_CHARGING_MODULE=1 -DCONFIG_BATTERY_SAMSUNG_MODULE=1 -DCONFIG_SEC_PD_MODULE=1" \
             sec-direct-charger.ko
 
           test -f "$MSM_DIR/drivers/battery/common/sec-direct-charger.ko"
